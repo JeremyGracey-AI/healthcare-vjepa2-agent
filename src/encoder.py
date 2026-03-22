@@ -49,7 +49,7 @@ def load_model(
     processor = AutoVideoProcessor.from_pretrained(model_name)
     model = AutoModel.from_pretrained(
         model_name,
-        torch_dtype=torch.float32,  # MPS works best with float32
+        dtype=torch.float32,  # MPS works best with float32
         attn_implementation="sdpa",  # Scaled dot-product attention (no xformers)
     )
     model = model.to(device).eval()

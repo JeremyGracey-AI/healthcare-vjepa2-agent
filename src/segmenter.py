@@ -2,7 +2,7 @@
 
 Analyzes V-JEPA 2 features to identify when one procedural step ends
 and the next begins. Uses cosine similarity between consecutive
-feature vectors to detect transitions.
+feature vectors to detect transitions, with adaptive thresholding.
 """
 
 from __future__ import annotations
@@ -33,7 +33,6 @@ def compute_similarity_timeline(
 
     similarities = []
     for i in range(len(features) - 1):
-        # Pool patch features to a single vector per chunk
         feat_a = features[i].mean(dim=1)  # (1, hidden_dim)
         feat_b = features[i + 1].mean(dim=1)
         sim = F.cosine_similarity(feat_a, feat_b).item()
@@ -44,24 +43,88 @@ def compute_similarity_timeline(
 
 def detect_boundaries(
     similarities: list[float],
-    threshold: float = 0.85,
+    threshold: float | None = None,
+    min_steps: int = 2,
+    max_steps: int = 10,
 ) -> list[int]:
     """Find chunk indices where step transitions occur.
 
-    A boundary is detected where similarity drops below threshold.
+    Uses adaptive thresholding: if no explicit threshold is given,
+    computes mean - 1*std as the cutoff, then clamps the result
+    to produce between min_steps and max_steps boundaries.
 
     Args:
         similarities: Cosine similarities between consecutive chunks.
-        threshold: Similarity below this value marks a boundary.
+        threshold: Fixed threshold. If None, uses adaptive method.
+        min_steps: Minimum number of steps to detect.
+        max_steps: Maximum number of steps to detect.
 
     Returns:
         List of chunk indices where new steps begin.
     """
-    boundaries = [0]  # First chunk always starts a step
-    for i, sim in enumerate(similarities):
+    if not similarities:
+        return [0]
+
+    if threshold is None:
+        mean = sum(similarities) / len(similarities)
+        variance = sum((s - mean) ** 2 for s in similarities) / len(similarities)
+        std = variance ** 0.5
+        threshold = mean - std
+
+    # Sort similarities to find the biggest drops
+    indexed = sorted(enumerate(similarities), key=lambda x: x[1])
+
+    boundaries = {0}  # First chunk always starts a step
+    for idx, sim in indexed:
         if sim < threshold:
-            boundaries.append(i + 1)
-    return boundaries
+            boundaries.add(idx + 1)
+
+    # Ensure we have at least min_steps
+    if len(boundaries) < min_steps:
+        for idx, sim in indexed:
+            boundaries.add(idx + 1)
+            if len(boundaries) >= min_steps:
+                break
+
+    # Cap at max_steps
+    if len(boundaries) > max_steps:
+        # Keep only the ones with lowest similarity (biggest transitions)
+        sorted_bounds = sorted(boundaries)
+        # Always keep 0, then pick top transitions
+        top_transitions = {0}
+        for idx, sim in indexed:
+            top_transitions.add(idx + 1)
+            if len(top_transitions) >= max_steps:
+                break
+        boundaries = top_transitions
+
+    return sorted(boundaries)
+
+
+def compute_step_confidences(
+    similarities: list[float],
+    boundaries: list[int],
+) -> list[float]:
+    """Compute confidence scores for each detected step.
+
+    Steps bounded by larger similarity drops get higher confidence.
+    """
+    if not similarities:
+        return [0.5]
+
+    mean_sim = sum(similarities) / len(similarities)
+    confidences = []
+
+    for i, start in enumerate(boundaries):
+        if start > 0:
+            # Confidence based on how much similarity dropped at this boundary
+            drop = mean_sim - similarities[start - 1]
+            conf = min(1.0, max(0.3, 0.5 + drop * 2))
+        else:
+            conf = 0.8  # First step gets decent confidence
+        confidences.append(round(conf, 3))
+
+    return confidences
 
 
 def build_procedure_steps(
@@ -73,8 +136,6 @@ def build_procedure_steps(
     confidences: list[float] | None = None,
 ) -> list[ProcedureStep]:
     """Convert boundary indices into ProcedureStep objects.
-
-    Labels and descriptions are placeholders until the LLM fills them in.
 
     Args:
         boundaries: Chunk indices where steps begin.
