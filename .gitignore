@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+data/sample_videos/
+*.gguf
+*.safetensors
+*.bin
+chroma_db/
+.claude/
